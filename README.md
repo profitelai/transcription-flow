@@ -24,7 +24,9 @@ It is built to run unattended for a long time:
 
 * macOS on Apple Silicon
 * `python3` (the system one is fine)
-* `mlx_whisper`: `pip3 install --user mlx-whisper`
+* `mlx_whisper`, installed in a project virtualenv (recent macOS Pythons refuse
+  `pip install --user`): `python3 -m venv .venv && .venv/bin/pip install mlx-whisper`
+  (`run.sh` uses `.venv` automatically; `MLX_WHISPER_BIN` overrides the binary)
 * `ffmpeg` / `ffprobe`: `brew install ffmpeg`
 
 ## Setup
@@ -59,6 +61,17 @@ Key config fields:
 ```
 
 `run.sh` keeps the Mac awake (`caffeinate`) for the duration and releases on exit.
+
+## Speed: transcribe several files at once
+
+Set `"workers": 2` in `config.json` to transcribe two files at the same time on
+one Mac (default `1`). Each file keeps its own claim marker, so workers never
+collide. On an M4 Pro, two workers roughly doubled throughput; the gain depends
+on your GPU, so measure before raising it further.
+
+The manifest (`index.json` / `index.md`) is rebuilt in the background at most every
+5 minutes. Rebuilding it checks every file on the share, which used to stall the
+queue before each file on large libraries.
 
 ## Output
 

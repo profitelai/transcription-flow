@@ -23,5 +23,6 @@
   "nas_candidate_roots": [
     "/Volumes/YOUR_SHARE/Media"
   ],
-  "remount_wait_sec": 20
+  "remount_wait_sec": 20,
+  "workers": 2
 }

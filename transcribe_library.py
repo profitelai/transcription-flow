@@ -31,6 +31,8 @@ import json
 import os
 import re
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import socket
 import subprocess
 import tempfile
@@ -45,9 +47,23 @@ INDEX_JSON = HOME / "index.json"
 INDEX_MD = HOME / "index.md"
 AGENT_GUIDE = HOME / "AGENT_GUIDE.md"
 LOCK = HOME / ".lock"
+SLOCK = threading.RLock()  # guards shared state/index when workers > 1
 HOSTNAME = socket.gethostname()
 
-MLX = os.path.expanduser("~/Library/Python/3.9/bin/mlx_whisper")
+def _find_mlx():
+    """Locate mlx_whisper: env override, then the running interpreter's own bin dir
+    (a venv), then PATH, then the legacy `pip install --user` location."""
+    env = os.environ.get("MLX_WHISPER_BIN")
+    if env:
+        return env
+    sibling = Path(sys.executable).parent / "mlx_whisper"
+    if sibling.exists():
+        return str(sibling)
+    return (shutil.which("mlx_whisper")
+            or os.path.expanduser("~/Library/Python/3.9/bin/mlx_whisper"))
+
+
+MLX = _find_mlx()
 DEFAULTS = {
     # Everything machine-specific below is only a fallback. Copy
     # config.example.json to config.json and set your own values there;
@@ -59,6 +75,7 @@ DEFAULTS = {
     "watch_seconds": 60,          # 0 = single pass; >0 = rescan every N seconds
     "per_file_timeout_sec": 7200, # kill a stuck transcription after this long
     "max_attempts": 2,            # give up on a file after this many failures
+    "workers": 1,                 # files transcribed at the same time on this machine
     # NAS resilience: if the share drops mid-run, auto-remount and continue
     # instead of crashing. mount_point/smb_url are used to re-establish it.
     "nas_mount_point": "/Volumes/YOUR_SHARE",
@@ -470,6 +487,26 @@ def release_claim(target):
         pass
 
 
+_IDX = {"t": 0.0, "lock": threading.Lock()}
+
+
+def maybe_index(cfg, all_srcs, state, progress=None, min_gap=300, force=False):
+    """Rebuild the manifest at most every min_gap seconds, and never block workers:
+    build_index stats every file on the NAS (minutes for thousands of files)."""
+    if not force and time.time() - _IDX["t"] < min_gap:
+        return
+    if not _IDX["lock"].acquire(blocking=False):
+        return
+    try:
+        with SLOCK:
+            snap = dict(state)
+        build_index(cfg, all_srcs, snap, progress)
+        _IDX["t"] = time.time()
+    finally:
+        _IDX["lock"].release()
+
+
+
 def run_pass(cfg):
     """One full discovery + transcription sweep. Returns (done, skipped, failed, total)."""
     root = resolve_active_root(cfg)  # use whichever mount is live; coexist, don't fight
@@ -484,11 +521,15 @@ def run_pass(cfg):
     all_srcs = [src for (_, src) in files]
     print(f"Discovered {total} media files across {len(cfg['source_roots'])} root(s).", flush=True)
 
-    build_index(cfg, all_srcs, state)  # manifest up front: every category visible
+    _IDX["t"] = time.time()  # manifest is rebuilt in the background every few minutes; skip the slow up-front rebuild
 
     max_attempts = int(cfg.get("max_attempts", 2))
     every = max(1, int(cfg.get("rebuild_index_every", 3)))
     done = skipped = failed = 0
+    workers = max(1, int(cfg.get("workers", 1)))
+    sem = threading.Semaphore(workers)
+    pool = ThreadPoolExecutor(max_workers=workers)
+    cnt = {"done": 0, "failed": 0, "fin": 0}
 
     for i, (_, src) in enumerate(files, 1):
         txt = src.with_suffix(".txt")
@@ -547,27 +588,44 @@ def run_pass(cfg):
                     "index": i,
                     "total": total,
                 }
-                build_index(cfg, all_srcs, state, progress)
+                maybe_index(cfg, all_srcs, state, progress)
                 print(f"[{i}/{total}] TRANSCRIBE       {src.name}", flush=True)
-                t0 = time.time()
-                try:
-                    ok, err, timed_out = transcribe(src, cfg)
-                finally:
-                    release_claim(txt)
-                elapsed = round(time.time() - t0, 1)
-                if ok:
-                    record(state, src, "done", proc_sec=elapsed, attempts=prior_attempts)
-                    done += 1
-                    print(f"            OK {elapsed}s -> {txt.name}", flush=True)
-                else:
-                    record(state, src, "failed", err, attempts=prior_attempts + 1)
-                    failed += 1
-                    tag = "TIMEOUT" if timed_out else "FAIL"
-                    print(f"            {tag} (attempt {prior_attempts + 1}): {err}", flush=True)
+                sem.acquire()
+
+                def _job(src=src, txt=txt, prior_attempts=prior_attempts):
+                    try:
+                        t0 = time.time()
+                        try:
+                            ok, err, timed_out = transcribe(src, cfg)
+                        finally:
+                            release_claim(txt)
+                        elapsed = round(time.time() - t0, 1)
+                        with SLOCK:
+                            if ok:
+                                record(state, src, "done", proc_sec=elapsed, attempts=prior_attempts)
+                                cnt["done"] += 1
+                                print(f"            OK {elapsed}s -> {txt.name}", flush=True)
+                            else:
+                                record(state, src, "failed", err, attempts=prior_attempts + 1)
+                                cnt["failed"] += 1
+                                tag = "TIMEOUT" if timed_out else "FAIL"
+                                print(f"            {tag} (attempt {prior_attempts + 1}): {err}", flush=True)
+                            save_json(STATE, state)
+                            cnt["fin"] += 1
+                        maybe_index(cfg, all_srcs, state)
+                    except OSError as e:
+                        print(f"            IO-ERROR (NAS dropped): {e} -> will retry next pass", flush=True)
+                    except Exception as e:
+                        print(f"            WORKER-ERROR: {e}", flush=True)
+                    finally:
+                        sem.release()
+
+                pool.submit(_job)
+                continue
 
             save_json(STATE, state)
             if i % every == 0:
-                build_index(cfg, all_srcs, state)
+                maybe_index(cfg, all_srcs, state)
         except OSError as e:
             # Any NAS access while processing this file hit a drop/stall. Never
             # crash: persist progress locally, wait for the mount to return, then
@@ -580,7 +638,10 @@ def run_pass(cfg):
             ensure_mounted(cfg)
             continue
 
-    build_index(cfg, all_srcs, state)
+    pool.shutdown(wait=True)
+    done += cnt["done"]
+    failed += cnt["failed"]
+    maybe_index(cfg, all_srcs, state, force=True)
     return done, skipped, failed, total
 
 

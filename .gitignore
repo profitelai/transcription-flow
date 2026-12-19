@@ -15,3 +15,6 @@ TRANSCRIPTS_MAP.md
 # Python bytecode.
 __pycache__/
 *.pyc
+
+# Local virtualenv.
+.venv/
