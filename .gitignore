@@ -1,0 +1,17 @@
+# Local, machine-specific config. Copy config.example.json to config.json.
+# Keeps your NAS host/IP and mount paths off GitHub.
+config.json
+
+# Per-machine runtime state and generated manifests (not source).
+state.json
+index.json
+index.md
+TRANSCRIPTS_MAP.md
+
+# Runtime logs and the single-instance lock.
+*.log
+.lock
+
+# Python bytecode.
+__pycache__/
+*.pyc

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Course Transcription Progress</title>
+<style>
+  :root{
+    --bg:#101318; --fg:#edf2f7; --muted:#8b97a7;
+    --card:#161b22; --border:#303946; --track:#303946; --fill:#4ade80;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:28px 24px; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,system-ui,"Segoe UI",sans-serif;
+  }
+  h1{font-size:24px; font-weight:700; margin:0 0 6px;}
+  .muted{color:var(--muted); font-size:13px;}
+  .now{margin-top:6px; font-size:13px; color:var(--fg);}
+  .now .dot{display:inline-block; width:8px; height:8px; border-radius:50%;
+    background:var(--fill); margin-right:7px; vertical-align:middle;
+    animation:pulse 1.2s ease-in-out infinite;}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+
+  #app{margin-top:18px; display:flex; flex-direction:column; gap:14px;}
+  .cat{background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px;}
+  .cat-head{display:flex; align-items:center; gap:14px; margin-bottom:10px;}
+  .cat-head b{flex:0 0 150px; font-size:16px;}
+  .cat-head .bar{flex:1;}
+  .cat-head .stats{flex:0 0 96px; text-align:right; font-weight:700; line-height:1.3;}
+  .cat-head .stats .muted{font-weight:400;}
+
+  .courses{display:flex; flex-direction:column; gap:7px; padding-left:4px;
+    border-top:1px solid var(--border); padding-top:10px;}
+  .course{display:flex; align-items:center; gap:12px; font-size:12.5px;}
+  .course .nm{flex:0 0 240px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--fg);}
+  .course .bar{flex:1;}
+  .course .fr{flex:0 0 70px; text-align:right; color:var(--muted);}
+  .course.active .nm{color:var(--fill);}
+
+  .bar{background:var(--track); border-radius:8px; height:10px; overflow:hidden;}
+  .cat-head .bar{height:12px;}
+  .fill{background:var(--fill); height:100%; border-radius:8px; transition:width .4s ease;}
+  .empty{color:var(--muted); margin-top:40px;}
+</style>
+</head>
+<body>
+  <h1>Course Transcription Progress</h1>
+  <div class="muted" id="updated">Loading...</div>
+  <div class="now" id="current"></div>
+  <div id="app"></div>
+
+<script>
+  const ACRONYMS = new Set(["ai","seo","ppc","crm","dm","ugc","roi","b2b","b2c","faq","cli","mcp","llm","3d","qa"]);
+  let LAST = null;
+
+  function pretty(name){
+    let n = String(name || "").replace(/^\d+\s*[-_.)]*\s*/, "").trim();
+    if(!n) return "(root)";
+    return n.split(/\s+/).map(w =>
+      ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase()
+      : w.charAt(0).toUpperCase() + w.slice(1)
+    ).join(" ");
+  }
+  function fmtPct(p){ return (p > 0 && p < 10) ? p.toFixed(1) : Math.round(p).toString(); }
+  function fmtDur(sec){
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;
+    if(h > 0) return `${h}h ${m}m`;
+    if(m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+  function bar(pct){ return `<div class="bar"><div class="fill" style="width:${pct}%"></div></div>`; }
+
+  async function load(){
+    try{
+      const r = await fetch("index.json?_=" + Date.now(), {cache:"no-store"});
+      if(!r.ok) throw new Error("no index");
+      LAST = await r.json();
+      render(LAST);
+    }catch(e){
+      document.getElementById("updated").textContent =
+        "Waiting for index.json (transcription is starting)...";
+      document.getElementById("app").innerHTML = "";
+    }
+  }
+
+  function render(d){
+    const t = d.totals || {};
+    const etaTxt = (t.eta_sec != null) ? ` · ETA ~${fmtDur(t.eta_sec)}` : ` · ETA calculating...`;
+    document.getElementById("updated").textContent =
+      `Updated ${d.generated_at || "-"} · refreshes every 5s · ` +
+      `${t.transcribed || 0}/${t.files || 0} transcribed${etaTxt}`;
+    tickCurrent();
+
+    const cats = {};
+    for(const c of (d.courses || [])){
+      if(!c.file_count) continue;
+      const g = c.group || "(root)";
+      (cats[g] = cats[g] || {total:0, done:0, courses:[]});
+      cats[g].total += c.file_count;
+      cats[g].done  += c.transcribed || 0;
+      cats[g].courses.push(c);
+    }
+
+    const order = Object.entries(cats).sort((a,b) => b[1].total - a[1].total);
+    const app = document.getElementById("app");
+    if(!order.length){ app.innerHTML = '<div class="empty">No categories found yet.</div>'; return; }
+
+    app.innerHTML = order.map(([g, s]) => {
+      const pct = s.total ? 100 * s.done / s.total : 0;
+      const courses = s.courses.slice().sort((a,b) => {
+        const pa = a.file_count ? a.transcribed/a.file_count : 0;
+        const pb = b.file_count ? b.transcribed/b.file_count : 0;
+        const aActive = pa>0 && pa<1, bActive = pb>0 && pb<1;
+        if(aActive !== bActive) return aActive ? -1 : 1;
+        if((pa>=1) !== (pb>=1)) return (pa>=1) ? 1 : -1;
+        return b.file_count - a.file_count;
+      });
+
+      const rows = courses.map(c => {
+        const cp = c.file_count ? 100 * c.transcribed / c.file_count : 0;
+        const active = c.transcribed > 0 && c.transcribed < c.file_count;
+        const title = (c.relative_path || c.folder_name || "").replace(/"/g, "");
+        return `<div class="course${active ? " active" : ""}">
+          <span class="nm" title="${title}">${pretty(c.folder_name)}</span>
+          ${bar(cp)}
+          <span class="fr">${c.transcribed}/${c.file_count}</span>
+        </div>`;
+      }).join("");
+
+      return `<div class="cat">
+        <div class="cat-head">
+          <b>${pretty(g)}</b>
+          ${bar(pct)}
+          <div class="stats">${fmtPct(pct)}%<br><span class="muted">${s.done}/${s.total}</span></div>
+        </div>
+        <div class="courses">${rows}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function tickCurrent(){
+    const el = document.getElementById("current");
+    const p = LAST && LAST.progress ? LAST.progress : null;
+    if(!p || !p.current_file){ el.innerHTML = ""; return; }
+    let elapsed = "";
+    if(p.current_started_epoch){
+      elapsed = " · elapsed " + fmtDur(Date.now()/1000 - p.current_started_epoch);
+    }
+    const pos = (p.index && p.total) ? ` · file ${p.index}/${p.total}` : "";
+    el.innerHTML = `<span class="dot"></span>Now transcribing: <b>${p.current_file}</b>${pos}${elapsed}`;
+  }
+
+  load();
+  setInterval(load, 5000);
+  setInterval(tickCurrent, 1000);
+</script>
+</body>
+</html>

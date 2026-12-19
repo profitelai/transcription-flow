@@ -1,0 +1,27 @@
+{
+  "source_roots": [
+    "/Volumes/YOUR_SHARE/Media"
+  ],
+  "model": "mlx-community/whisper-large-v3-turbo",
+  "extensions": [
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".m4v",
+    ".webm",
+    ".avi",
+    ".mp3",
+    ".m4a",
+    ".wav"
+  ],
+  "rebuild_index_every": 3,
+  "watch_seconds": 60,
+  "per_file_timeout_sec": 7200,
+  "max_attempts": 2,
+  "nas_mount_point": "/Volumes/YOUR_SHARE",
+  "nas_smb_url": "smb://YOUR_NAS_IP/YOUR_SHARE",
+  "nas_candidate_roots": [
+    "/Volumes/YOUR_SHARE/Media"
+  ],
+  "remount_wait_sec": 20
+}
